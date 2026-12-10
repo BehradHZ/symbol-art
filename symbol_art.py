@@ -6,6 +6,7 @@ import argparse
 from functools import lru_cache
 import math
 import os
+import re
 from pathlib import Path
 import string
 import sys
@@ -61,13 +62,8 @@ def glyph_atlas(font_path: str) -> tuple[np.ndarray, np.ndarray]:
     return tones, shape
 
 
-def prepare_image(
-    image: Image.Image,
-    crop: tuple[int, int, int, int] | None,
-    contrast: float,
-    gamma: float,
-    invert: bool,
-    autocontrast: bool,
+def prepare_rgb(
+    image: Image.Image, crop: tuple[int, int, int, int] | None, invert: bool
 ) -> Image.Image:
     image = ImageOps.exif_transpose(image).convert("RGBA")
     if crop:
@@ -77,7 +73,18 @@ def prepare_image(
         image = image.crop(crop)
     # Transparent areas become empty characters in either polarity.
     background = Image.new("RGBA", image.size, "black" if invert else "white")
-    image = Image.alpha_composite(background, image).convert("L")
+    return Image.alpha_composite(background, image).convert("RGB")
+
+
+def prepare_image(
+    image: Image.Image,
+    crop: tuple[int, int, int, int] | None,
+    contrast: float,
+    gamma: float,
+    invert: bool,
+    autocontrast: bool,
+) -> Image.Image:
+    image = prepare_rgb(image, crop, invert).convert("L")
     if autocontrast:
         image = ImageOps.autocontrast(image, cutoff=1)
     image = ImageEnhance.Contrast(image).enhance(contrast)
@@ -98,6 +105,7 @@ def convert(
     gamma: float = 1.0,
     invert: bool = False,
     autocontrast: bool = True,
+    colorize: bool = False,
 ) -> str:
     if not 1 <= width <= 500:
         raise ValueError("Width must be between 1 and 500")
@@ -109,6 +117,7 @@ def convert(
         raise ValueError("Contrast and gamma must be greater than 0 and at most 5")
     if mode not in ("shape", "tone"):
         raise ValueError("Mode must be shape or tone")
+    source = image
     image = prepare_image(image, crop, contrast, gamma, invert, autocontrast)
     rows = height if height is not None else max(1, round(width * image.height / image.width * cell_aspect))
     if rows > 500:
@@ -133,7 +142,57 @@ def convert(
         indices.extend(np.argmin(loss, axis=1).tolist())
     chars = [CHARACTERS[index] for index in indices]
     # Exact column count, including spaces. Plain ASCII is portable to old terminals.
-    return "\n".join("".join(chars[row * width:(row + 1) * width]) for row in range(rows))
+    art = "\n".join("".join(chars[row * width:(row + 1) * width]) for row in range(rows))
+    return colorize_art(art, prepare_rgb(source, crop, invert)) if colorize else art
+
+
+ANSI_COLOR = re.compile(r"\x1b\[(?:38;2;(\d+);(\d+);(\d+)|0)m")
+
+
+def strip_colors(art: str) -> str:
+    return ANSI_COLOR.sub("", art)
+
+
+def color_runs(line: str):
+    """Yield (RGB or None, text) runs from one generated ANSI/plain line."""
+    color = None
+    start = 0
+    for match in ANSI_COLOR.finditer(line):
+        if match.start() > start:
+            yield color, line[start:match.start()]
+        color = tuple(map(int, match.groups())) if match.group(1) is not None else None
+        start = match.end()
+    if start < len(line):
+        yield color, line[start:]
+
+
+def colorize_art(art: str, image: Image.Image) -> str:
+    """Preserve the glyph grid and attach average source RGB to each cell."""
+    lines = art.split("\n")
+    colors = image.resize((len(lines[0]), len(lines)), Image.Resampling.BOX)
+    pixels = colors.load()
+    output = []
+    for y, line in enumerate(lines):
+        parts = []
+        previous = None
+        for x, char in enumerate(line):
+            rgb = pixels[x, y]
+            # Blank cells need no color; keep their columns and current SGR state.
+            if char != " " and rgb != previous:
+                parts.append(f"\x1b[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m")
+                previous = rgb
+            parts.append(char)
+        if previous is not None:
+            parts.append("\x1b[0m")
+        output.append("".join(parts))
+    return "\n".join(output)
+
+
+def draw_art_line(draw, line, position, font, advance, foreground):
+    x, y = position
+    for color, text in color_runs(line):
+        draw.text((x, y), text, font=font, fill=color if color is not None else foreground)
+        x += len(text) * advance
 
 
 def save_preview(art: str, output: Path, font_path: str, cell_aspect: float, invert: bool) -> None:
@@ -141,10 +200,11 @@ def save_preview(art: str, output: Path, font_path: str, cell_aspect: float, inv
     cell_width = max(1, round(font.getlength("M")))
     cell_height = max(1, round(cell_width / cell_aspect))
     lines = art.splitlines()
-    canvas = Image.new("RGB", (len(lines[0]) * cell_width + 32, len(lines) * cell_height + 32), "#161b22" if invert else "#ffffff")
+    canvas = Image.new("RGB", (len(strip_colors(lines[0])) * cell_width + 32, len(lines) * cell_height + 32), "#161b22" if invert else "#ffffff")
     draw = ImageDraw.Draw(canvas)
     for row, line in enumerate(lines):
-        draw.text((16, 16 + row * cell_height), line, font=font, fill="#c9d1d9" if invert else "#161b22")
+        draw_art_line(draw, line, (16, 16 + row * cell_height), font, font.getlength("M"),
+                      "#c9d1d9" if invert else "#161b22")
     canvas.save(output)
 
 
@@ -161,7 +221,8 @@ def main() -> int:
     parser.add_argument("--gamma", type=float, default=1.0)
     parser.add_argument("--invert", action="store_true", help="Light symbols on a dark background (positive image)")
     parser.add_argument("--no-autocontrast", action="store_true")
-    parser.add_argument("-o", "--output", type=Path, help="Also save plain ASCII text")
+    parser.add_argument("--colorize", action="store_true", help="Use original image RGB colors (ANSI true color)")
+    parser.add_argument("-o", "--output", type=Path, help="Also save ASCII text (with ANSI RGB codes when colorized)")
     parser.add_argument("--preview", type=Path, help="Also render the text to an image (e.g. preview.png)")
     args = parser.parse_args()
     try:
@@ -171,7 +232,7 @@ def main() -> int:
                 image, args.width, height=args.height, cell_aspect=args.cell_aspect,
                 mode=args.mode, font_path=font_path, crop=tuple(args.crop) if args.crop else None,
                 contrast=args.contrast, gamma=args.gamma, invert=args.invert,
-                autocontrast=not args.no_autocontrast,
+                autocontrast=not args.no_autocontrast, colorize=args.colorize,
             )
         if args.output:
             args.output.write_text(art + "\n", encoding="ascii")

@@ -43,9 +43,26 @@ class PreviewTests(unittest.TestCase):
         self.assertIn('id="contrastValue" class="number-input" type="number" min="0.05" max="5" step="0.05" value="1.15"', html)
         self.assertIn('id="gammaValue" class="number-input" type="number" min="0.05" max="5" step="0.05" value="1"', html)
 
+    def test_colorized_preview_and_export(self):
+        buffer = BytesIO()
+        Image.new("RGB", (12, 12), (0, 255, 0)).save(buffer, format="PNG")
+        payload = {"image": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
+                   "options": {"width": 4, "height": 2, "invert": True, "colorize": True,
+                               "autocontrast": False}}
+        result = process_request(payload)
+        self.assertEqual((result["columns"], result["rows"]), (4, 2))
+        self.assertIn("\x1b[38;2;0;255;0m", result["art"])
+        self.assertEqual(result["art"].count("\x1b[0m"), 2)
+        with Image.open(BytesIO(base64.b64decode(result["preview"].split(",")[1]))) as image:
+            self.assertTrue(any(g > r and g > b for r, g, b in image.getdata()))
+        payload["options"]["colorize"] = False
+        plain = process_request(payload)
+        self.assertNotIn("\x1b", plain["art"])
+        self.assertEqual((plain["columns"], plain["rows"]), (4, 2))
+
     def test_invalid_payload(self):
         for payload in ([], {"image": "not an image"}, {"options": {"width": 1.5}}, {"options": {"crop": [1, 2]}},
-                        {"options": {"font": "../../secret"}}, {"options": {"unknown": 1}}):
+                        {"options": {"font": "../../secret"}}, {"options": {"unknown": 1}}, {"options": {"colorize": "true"}}):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 process_request(payload)
 

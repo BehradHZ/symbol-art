@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from symbol_art import convert
+from symbol_art import convert, strip_colors
 
 
 class ConversionTests(unittest.TestCase):
@@ -64,6 +64,42 @@ class ConversionTests(unittest.TestCase):
             self.assertTrue(all(len(line) == 40 for line in process.stdout.splitlines()))
             with Image.open(preview) as image:
                 image.verify()
+
+    def test_colorize_preserves_glyphs_and_crop_colors(self):
+        image = Image.new("RGB", (8, 4), (255, 0, 0))
+        image.paste((0, 0, 255), (4, 0, 8, 4))
+        options = dict(width=2, height=1, contrast=1, autocontrast=False, invert=True)
+        plain = convert(image, **options)
+        self.assertNotIn(" ", plain)
+        colored = convert(image, colorize=True, **options)
+        self.assertEqual(colored, "\x1b[38;2;255;0;0m" + plain[0] +
+                         "\x1b[38;2;0;0;255m" + plain[1] + "\x1b[0m")
+        self.assertEqual(strip_colors(colored), plain)
+        cropped = convert(image, colorize=True, crop=(4, 0, 8, 4), **options)
+        self.assertIn("\x1b[38;2;0;0;255m", cropped)
+        self.assertNotIn("\x1b[38;2;255;0;0m", cropped)
+
+    def test_colorized_transparency_stays_empty(self):
+        image = Image.new("RGBA", (8, 4), (255, 0, 0, 0))
+        for invert in (False, True):
+            self.assertEqual(convert(image, 2, height=1, invert=invert, colorize=True), "  ")
+
+    def test_colorized_cli_export_and_preview(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output, preview = root / "input.png", root / "art.txt", root / "art.png"
+            Image.new("RGB", (12, 12), (255, 0, 0)).save(source)
+            process = subprocess.run([sys.executable, str(Path(__file__).with_name("symbol_art.py")),
+                                      str(source), "-w", "4", "--height", "2", "--invert",
+                                      "--colorize", "--no-autocontrast", "-o", str(output),
+                                      "--preview", str(preview)], capture_output=True, text=True)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertEqual(process.stdout, output.read_text(encoding="ascii"))
+            self.assertIn("\x1b[38;2;255;0;0m", process.stdout)
+            self.assertEqual([len(line) for line in strip_colors(process.stdout).splitlines()], [4, 4])
+            with Image.open(preview) as image:
+                self.assertEqual(image.getpixel((0, 0)), (22, 27, 34))
+                self.assertTrue(any(r > g and r > b for r, g, b in image.getdata()))
 
     def test_cli_missing_image(self):
         process = subprocess.run([sys.executable, str(Path(__file__).with_name("symbol_art.py")),

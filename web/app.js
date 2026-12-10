@@ -15,6 +15,7 @@ const DEFAULTS = {
   font: "default",
   autocontrast: true,
   invert: true,
+  colorize: false,
 };
 
 const pairedControls = ["width", "contrast", "gamma", "cell_aspect"];
@@ -46,6 +47,7 @@ function readOptions() {
     font: $("font").value,
     autocontrast: $("autocontrast").checked,
     invert: $("invert").checked,
+    colorize: $("colorize").checked,
     crop: state.crop,
   };
 }
@@ -128,7 +130,7 @@ function applyResult(data) {
   }
 
   $("preview").src = data.preview;
-  $("textPreview").textContent = data.art;
+  renderTextPreview(data.art);
   configureTextPreview(data.fontFamily);
 
   $("previewBody").classList.toggle("dark", readOptions().invert);
@@ -141,6 +143,32 @@ function applyResult(data) {
   clearError();
   setExportsEnabled(true);
   setStatus("ready");
+}
+
+function renderTextPreview(art) {
+  const preview = $("textPreview");
+  const fragment = document.createDocumentFragment();
+  const pattern = /\x1b\[(?:38;2;(\d+);(\d+);(\d+)|0)m/g;
+  let start = 0;
+  let color = null;
+  function append(text) {
+    if (!text) return;
+    if (color === null) {
+      fragment.append(document.createTextNode(text));
+    } else {
+      const span = document.createElement("span");
+      span.style.color = color;
+      span.textContent = text;
+      fragment.append(span);
+    }
+  }
+  for (const match of art.matchAll(pattern)) {
+    append(art.slice(start, match.index));
+    color = match[1] === undefined ? null : "rgb(" + match.slice(1, 4).join(",") + ")";
+    start = match.index + match[0].length;
+  }
+  append(art.slice(start));
+  preview.replaceChildren(fragment);
 }
 
 function configureTextPreview(fontFamily) {
@@ -310,6 +338,7 @@ function resetOptions() {
   $("font").value = DEFAULTS.font;
   $("autocontrast").checked = DEFAULTS.autocontrast;
   $("invert").checked = DEFAULTS.invert;
+  $("colorize").checked = DEFAULTS.colorize;
   state.crop = null;
   drawCrop();
   scheduleUpdate();
@@ -359,7 +388,7 @@ function bindEvents() {
     $(`${id}Value`).addEventListener("input", () => syncPairedControl(id, "number"));
   });
 
-  ["mode", "font", "autocontrast", "invert", "height"].forEach((id) => {
+  ["mode", "font", "autocontrast", "invert", "colorize", "height"].forEach((id) => {
     $(id).addEventListener("input", scheduleUpdate);
   });
 

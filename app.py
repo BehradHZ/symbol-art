@@ -19,7 +19,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from symbol_art import convert, find_font
+from symbol_art import convert, draw_art_line, find_font, strip_colors
 
 ROOT = Path(__file__).resolve().parent
 WEB_ROOT = ROOT / "web"
@@ -42,6 +42,7 @@ ALLOWED_OPTIONS = {
     "gamma",
     "invert",
     "autocontrast",
+    "colorize",
     "font",
 }
 
@@ -76,7 +77,7 @@ OUTPUT_BG = "#0e1116"
 def render_preview(art: str, font_path: str, cell_aspect: float, invert: bool) -> Image.Image:
     """Rasterize ASCII output for browsers without changing the text itself."""
     lines = art.splitlines()
-    longest_line = max((len(line) for line in lines), default=1)
+    longest_line = max((len(strip_colors(line)) for line in lines), default=1)
     row_count = max(len(lines), 1)
 
     # Keep previews bounded while preserving the text grid dimensions.
@@ -95,7 +96,7 @@ def render_preview(art: str, font_path: str, cell_aspect: float, invert: bool) -
     draw = ImageDraw.Draw(canvas)
 
     for row, line in enumerate(lines):
-        draw.text((20, 20 + row * line_height), line, font=font, fill=foreground)
+        draw_art_line(draw, line, (20, 20 + row * line_height), font, advance, foreground)
 
     return canvas
 
@@ -126,6 +127,9 @@ def _validate_options(raw_options: Any) -> tuple[dict[str, Any], str]:
         value = options.get(key)
         if value is not None and type(value) is not int:
             raise ValueError(f"{key} must be an integer.")
+
+    if "colorize" in options and type(options["colorize"]) is not bool:
+        raise ValueError("colorize must be a boolean.")
 
     crop = options.get("crop")
     if crop is not None:
@@ -165,7 +169,7 @@ def process_request(payload: Any) -> dict[str, Any]:
 
     thumbnail = image.copy()
     thumbnail.thumbnail((900, 900), Image.Resampling.LANCZOS)
-    lines = art.splitlines()
+    lines = strip_colors(art).splitlines()
 
     return {
         "art": art,
